@@ -35,7 +35,8 @@ jobs:
       # so an installed manual build still auto-updates to the next nightly release.
       prerelease: nightly.0.manual.${{ github.run_number }}
       platforms: ${{ inputs.platforms }}
-      retention-days: ${{ inputs.retention-days }}
+      # workflow_dispatch passes number inputs as strings: convert for the reusable workflow
+      retention-days: ${{ fromJSON(inputs.retention-days) }}
 
   summary:
     needs: build
