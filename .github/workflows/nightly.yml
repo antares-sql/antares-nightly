@@ -1,0 +1,304 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: '0 2 * * *' # 03:00 ora italiana (UTC+1)
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Builda anche se develop non è cambiato'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: antares-sql/antares
+  UPSTREAM_BRANCH: develop
+  KEEP_RELEASES: 10
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+      short_sha: ${{ steps.check.outputs.short_sha }}
+      last_sha: ${{ steps.check.outputs.last_sha }}
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - name: Checkout nightly repo
+        uses: actions/checkout@v4
+
+      - name: Compare develop HEAD with last-sha
+        id: check
+        env:
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          sha=$(git ls-remote "https://github.com/${UPSTREAM_REPO}.git" "refs/heads/${UPSTREAM_BRANCH}" | cut -f1)
+          if [ -z "$sha" ]; then
+            echo "::error::Impossibile leggere HEAD di ${UPSTREAM_BRANCH}"
+            exit 1
+          fi
+          last_sha=$(tr -d '[:space:]' < last-sha 2>/dev/null || true)
+
+          changed=false
+          if [ "$sha" != "$last_sha" ] || [ "$FORCE" = "true" ]; then
+            changed=true
+          fi
+
+          echo "develop: $sha | last-sha: ${last_sha:-<vuoto>} | force: $FORCE | changed: $changed"
+          {
+            echo "sha=$sha"
+            echo "short_sha=${sha:0:7}"
+            echo "last_sha=$last_sha"
+            echo "changed=$changed"
+          } >> "$GITHUB_OUTPUT"
+
+  prepare:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout nightly repo (scripts)
+        uses: actions/checkout@v4
+        with:
+          path: nightly
+
+      - name: Checkout Antares @ ${{ needs.check.outputs.short_sha }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ needs.check.outputs.sha }}
+          path: antares
+
+      - name: Ensure ImageMagick
+        run: |
+          if ! command -v convert >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y imagemagick
+          fi
+          convert -version
+
+      - name: Invert icon colors
+        working-directory: antares
+        run: |
+          shopt -s nullglob
+          # -channel RGB: inverte solo i colori, lasciando intatta la trasparenza
+          for f in assets/linux/*.png src/renderer/images/logo*.png; do
+            convert "$f" -channel RGB -negate "$f"
+            echo "inverted $f"
+          done
+          convert assets/icon.ico -channel RGB -negate assets/icon.ico
+          echo "inverted assets/icon.ico"
+          node ../nightly/scripts/invert-svg-colors.js src/renderer/images/logo*.svg
+
+      - name: Compute nightly version
+        id: version
+        working-directory: antares
+        run: |
+          # Solo major.minor.patch, così il primo identificativo prerelease è sempre "nightly":
+          # electron-updater usa quel valore come canale per scegliere la release da installare.
+          base=$(node -p "require('./package.json').version.split('-')[0]")
+          version="${base}-nightly.${GITHUB_RUN_NUMBER}"
+          npm pkg set version="$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Nightly version: $version"
+
+      - name: Pack source
+        run: tar --exclude=.git -czf source.tgz -C antares .
+
+      - name: Upload source
+        uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: source.tgz
+          retention-days: 1
+
+  build:
+    needs: [check, prepare]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: --win nsis --x64
+          - os: ubuntu-latest
+            target: --linux AppImage --x64
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download source
+        uses: actions/download-artifact@v4
+        with:
+          name: source
+
+      - name: Extract source
+        run: |
+          tar -xzf source.tgz
+          rm source.tgz
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        env:
+          HUSKY: 0
+        run: npm i
+
+      - name: Compile
+        env:
+          NODE_ENV: production
+        run: npm run compile
+
+      - name: Package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          npx electron-builder ${{ matrix.target }} --publish never \
+            -c.appId=com.fabio286.antares.nightly \
+            -c.productName="Antares Nightly" \
+            -c.extraMetadata.productName="Antares Nightly" \
+            -c.extraMetadata.version="$VERSION" \
+            -c.artifactName='Antares-Nightly-${version}-${os}_${arch}.${ext}' \
+            -c.detectUpdateChannel=false \
+            -c.publish.provider=github \
+            -c.publish.owner=antares-sql \
+            -c.publish.repo=antares-nightly \
+            -c.publish.releaseType=release
+
+      - name: Check build output
+        run: |
+          ls -la build
+          exe=$(find build -maxdepth 1 -name '*.exe' | wc -l)
+          appimage=$(find build -maxdepth 1 -name '*.AppImage' | wc -l)
+          deb=$(find build -maxdepth 1 -name '*.deb' | wc -l)
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            [ "$exe" -eq 1 ] || { echo "::error::Attesi 1 .exe, trovati $exe"; exit 1; }
+            [ -f build/latest.yml ] || { echo "::error::latest.yml mancante"; exit 1; }
+          else
+            [ "$appimage" -eq 1 ] || { echo "::error::Attesi 1 .AppImage, trovati $appimage"; exit 1; }
+            [ -f build/latest-linux.yml ] || { echo "::error::latest-linux.yml mancante"; exit 1; }
+          fi
+          [ "$deb" -eq 0 ] || { echo "::error::Trovati pacchetti .deb inattesi"; exit 1; }
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ runner.os }}
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            build/*.exe
+            build/*.AppImage
+            build/*.yml
+            build/*.blockmap
+            !build/builder-debug.yml
+
+  release:
+    needs: [check, prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout nightly repo
+        uses: actions/checkout@v4
+
+      - name: Download builds
+        uses: actions/download-artifact@v4
+        with:
+          pattern: build-*
+          path: dist
+          merge-multiple: true
+
+      - name: Add nightly channel files
+        run: |
+          # Con "allow prerelease" attivo electron-updater cerca prima <canale>.yml (nightly*.yml),
+          # poi ripiega su latest*.yml: pubblichiamo entrambi per evitare il 404.
+          for f in dist/latest*.yml; do
+            cp "$f" "dist/nightly${f#dist/latest}"
+          done
+          ls -la dist
+
+      - name: Release notes
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.check.outputs.sha }}
+          SHORT_SHA: ${{ needs.check.outputs.short_sha }}
+          LAST_SHA: ${{ needs.check.outputs.last_sha }}
+        run: |
+          {
+            echo "> [!WARNING]"
+            echo "> Build **nightly** automatica dal branch \`${UPSTREAM_BRANCH}\`: può essere instabile. Usala a tuo rischio, non per lavoro in produzione."
+            echo
+            echo "Commit: [\`${SHORT_SHA}\`](https://github.com/${UPSTREAM_REPO}/commit/${SHA})"
+            if [ -n "$LAST_SHA" ] && [ "$LAST_SHA" != "$SHA" ]; then
+              echo
+              echo "### Modifiche dalla nightly precedente"
+              echo
+              gh api "repos/${UPSTREAM_REPO}/compare/${LAST_SHA}...${SHA}" \
+                --jq '.commits[] | "- [`\(.sha[0:7])`](\(.html_url)) \(.commit.message | split("\n")[0])"' \
+                || echo "_Elenco commit non disponibile._"
+              echo
+              echo "[Confronto completo](https://github.com/${UPSTREAM_REPO}/compare/${LAST_SHA}...${SHA})"
+            fi
+          } > notes.md
+          cat notes.md
+          echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        uses: ncipollo/release-action@v1
+        with:
+          tag: v${{ needs.prepare.outputs.version }}
+          name: Nightly ${{ needs.prepare.outputs.version }} (${{ steps.notes.outputs.date }})
+          commit: main
+          bodyFile: notes.md
+          prerelease: false
+          draft: false
+          makeLatest: true
+          artifacts: 'dist/*.exe,dist/*.AppImage,dist/*.yml,dist/*.blockmap'
+          artifactErrorsFailBuild: true
+
+      - name: Update last-sha
+        env:
+          SHA: ${{ needs.check.outputs.sha }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          echo "$SHA" > last-sha
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add last-sha
+          if git diff --cached --quiet; then
+            echo "last-sha invariato (build forzata)"
+          else
+            git commit -m "chore: nightly ${VERSION}"
+            git push
+          fi
+
+  cleanup:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete old nightly releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          old=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt \
+            --jq "sort_by(.createdAt) | reverse | .[${KEEP_RELEASES}:] | .[].tagName")
+          if [ -z "$old" ]; then
+            echo "Nessuna release da eliminare"
+            exit 0
+          fi
+          for tag in $old; do
+            echo "Elimino $tag"
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          done
