@@ -1,0 +1,55 @@
+name: Manual build
+
+# Builds a nightly on demand and attaches it to the workflow run as artifacts.
+# It does not create a release and does not touch last-sha.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or commit SHA of antares-sql/antares'
+        type: string
+        default: develop
+      platforms:
+        description: 'Platforms to build'
+        type: choice
+        options:
+          - all
+          - windows
+          - linux
+        default: all
+      retention-days:
+        description: 'Days to keep the artifacts'
+        type: number
+        default: 7
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ inputs.ref }}
+      # "nightly.0.manual.N" sorts below every scheduled nightly (nightly.N, N >= 1),
+      # so an installed manual build still auto-updates to the next nightly release.
+      prerelease: nightly.0.manual.${{ github.run_number }}
+      platforms: ${{ inputs.platforms }}
+      retention-days: ${{ inputs.retention-days }}
+
+  summary:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write summary
+        env:
+          SHA: ${{ needs.build.outputs.sha }}
+          VERSION: ${{ needs.build.outputs.version }}
+          REF: ${{ inputs.ref }}
+        run: |
+          {
+            echo "### Antares Nightly ${VERSION}"
+            echo
+            echo "Built from \`${REF}\` at [\`${SHA:0:7}\`](https://github.com/antares-sql/antares/commit/${SHA})."
+            echo "Download the installers from the **Artifacts** section of this run."
+          } >> "$GITHUB_STEP_SUMMARY"

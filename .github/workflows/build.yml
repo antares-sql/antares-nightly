@@ -1,0 +1,202 @@
+name: Build (reusable)
+
+# Checks out Antares at the given ref, applies the nightly branding (inverted icons,
+# nightly version) and builds the installers. Results are uploaded as workflow artifacts
+# named "Antares-Nightly-<version>-<os>".
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Branch, tag or commit SHA of antares-sql/antares to build'
+        type: string
+        required: true
+      prerelease:
+        description: 'Prerelease part of the version, e.g. "nightly.42" -> X.Y.Z-nightly.42'
+        type: string
+        required: true
+      platforms:
+        description: 'all, windows or linux'
+        type: string
+        default: all
+      retention-days:
+        description: 'Retention of the build artifacts'
+        type: number
+        default: 3
+    outputs:
+      sha:
+        description: 'Full SHA of the built commit'
+        value: ${{ jobs.prepare.outputs.sha }}
+      version:
+        description: 'Version of the built app'
+        value: ${{ jobs.prepare.outputs.version }}
+
+env:
+  UPSTREAM_REPO: antares-sql/antares
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Select platforms
+        id: matrix
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          windows='{"os":"windows-latest","target":"--win nsis --x64"}'
+          linux='{"os":"ubuntu-latest","target":"--linux AppImage --x64"}'
+          case "$PLATFORMS" in
+            all) include="$windows,$linux" ;;
+            windows) include="$windows" ;;
+            linux) include="$linux" ;;
+            *) echo "::error::Unknown platforms value: $PLATFORMS"; exit 1 ;;
+          esac
+          echo "matrix={\"include\":[$include]}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout nightly repo (scripts)
+        uses: actions/checkout@v4
+        with:
+          path: nightly
+
+      - name: Checkout Antares @ ${{ inputs.ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ inputs.ref }}
+          path: antares
+
+      - name: Resolve commit
+        id: sha
+        working-directory: antares
+        run: |
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Building ${UPSTREAM_REPO}@${sha}"
+
+      - name: Ensure ImageMagick
+        run: |
+          if ! command -v convert >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y imagemagick
+          fi
+          convert -version
+
+      - name: Invert icon colors
+        working-directory: antares
+        run: |
+          shopt -s nullglob
+          # -channel RGB: invert colors only, keeping transparency untouched
+          for f in assets/linux/*.png src/renderer/images/logo*.png; do
+            convert "$f" -channel RGB -negate "$f"
+            echo "inverted $f"
+          done
+          convert assets/icon.ico -channel RGB -negate assets/icon.ico
+          echo "inverted assets/icon.ico"
+          node ../nightly/scripts/invert-svg-colors.js src/renderer/images/logo*.svg
+
+      - name: Compute version
+        id: version
+        working-directory: antares
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          # Keep only major.minor.patch, so the first prerelease identifier is always "nightly":
+          # electron-updater uses it as the channel when picking the release to install.
+          base=$(node -p "require('./package.json').version.split('-')[0]")
+          version="${base}-${PRERELEASE}"
+          npm pkg set version="$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version: $version"
+
+      - name: Pack source
+        run: tar --exclude=.git -czf source.tgz -C antares .
+
+      - name: Upload source
+        uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: source.tgz
+          retention-days: 1
+
+  build:
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download source
+        uses: actions/download-artifact@v4
+        with:
+          name: source
+
+      - name: Extract source
+        run: |
+          tar -xzf source.tgz
+          rm source.tgz
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        env:
+          HUSKY: 0
+        run: npm i
+
+      - name: Compile
+        env:
+          NODE_ENV: production
+        run: npm run compile
+
+      - name: Package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          npx electron-builder ${{ matrix.target }} --publish never \
+            -c.appId=com.fabio286.antares.nightly \
+            -c.productName="Antares Nightly" \
+            -c.extraMetadata.productName="Antares Nightly" \
+            -c.extraMetadata.version="$VERSION" \
+            -c.artifactName='Antares-Nightly-${version}-${os}_${arch}.${ext}' \
+            -c.detectUpdateChannel=false \
+            -c.publish.provider=github \
+            -c.publish.owner=antares-sql \
+            -c.publish.repo=antares-nightly \
+            -c.publish.releaseType=release
+
+      - name: Check build output
+        run: |
+          ls -la build
+          exe=$(find build -maxdepth 1 -name '*.exe' | wc -l)
+          appimage=$(find build -maxdepth 1 -name '*.AppImage' | wc -l)
+          deb=$(find build -maxdepth 1 -name '*.deb' | wc -l)
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            [ "$exe" -eq 1 ] || { echo "::error::Expected 1 .exe, found $exe"; exit 1; }
+            [ -f build/latest.yml ] || { echo "::error::latest.yml is missing"; exit 1; }
+          else
+            [ "$appimage" -eq 1 ] || { echo "::error::Expected 1 .AppImage, found $appimage"; exit 1; }
+            [ -f build/latest-linux.yml ] || { echo "::error::latest-linux.yml is missing"; exit 1; }
+          fi
+          [ "$deb" -eq 0 ] || { echo "::error::Unexpected .deb packages found"; exit 1; }
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Antares-Nightly-${{ needs.prepare.outputs.version }}-${{ runner.os }}
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: error
+          path: |
+            build/*.exe
+            build/*.AppImage
+            build/*.yml
+            build/*.blockmap
+            !build/builder-debug.yml

@@ -1,24 +1,32 @@
 # Antares Nightly
 
-Build **nightly** automatiche di [Antares SQL](https://github.com/antares-sql/antares), generate ogni notte dal branch `develop` (solo se ci sono commit nuovi).
+Automated **nightly** builds of [Antares SQL](https://github.com/antares-sql/antares), built every night from the `develop` branch (only when there are new commits).
 
 > [!WARNING]
-> Sono build di sviluppo **non testate** e possono essere instabili o perdere dati. Per l'uso quotidiano scarica la versione stabile da [antares-sql/antares](https://github.com/antares-sql/antares/releases).
+> These are **untested** development builds: they may be unstable or lose data. For everyday use, download the stable version from [antares-sql/antares](https://github.com/antares-sql/antares/releases).
 
-## Cosa contiene
+## What's here
 
-- Installer Windows (NSIS `.exe`) e AppImage Linux x64, nelle [Releases](../../releases).
-- Le ultime 10 nightly; quelle più vecchie vengono eliminate.
+- Windows installer (NSIS `.exe`) and Linux x64 AppImage, in the [Releases](../../releases).
+- The latest 10 nightlies; older ones are deleted automatically.
 
-**Antares Nightly** è un'app separata dalla stable e dalla beta: ha un nome, un'icona (in negativo) e impostazioni proprie, si installa accanto alla stable e si aggiorna automaticamente solo tra nightly.
+**Antares Nightly** is a separate app from stable and beta: it has its own name, an inverted icon and its own settings. It installs side by side with the stable version and auto-updates only to newer nightlies.
 
-## Come funziona
+## How it works
 
-Il workflow [`nightly.yml`](.github/workflows/nightly.yml) gira ogni notte alle 02:00 UTC (o a mano da *Actions → Nightly → Run workflow*, con `force` per buildare anche senza commit nuovi):
+The [`nightly.yml`](.github/workflows/nightly.yml) workflow runs every night at 02:00 UTC (or manually from *Actions → Nightly → Run workflow*, with `force` to build even without new commits):
 
-1. confronta l'HEAD di `develop` con lo SHA salvato in [`last-sha`](last-sha);
-2. se è cambiato, fa checkout di quel commit, inverte i colori delle icone e imposta la versione `X.Y.Z-nightly.<run>`;
-3. builda Windows e Linux con `appId` e nome dedicati;
-4. pubblica la release in questo repo e aggiorna `last-sha`.
+1. compares the `develop` HEAD with the SHA stored in [`last-sha`](last-sha);
+2. if it changed, checks out that commit, inverts the icon colors and sets the version to `X.Y.Z-nightly.<run>`;
+3. builds Windows and Linux with a dedicated `appId` and name;
+4. publishes the release in this repo and updates `last-sha`.
 
-Questo repo non contiene codice di Antares: segnala i bug su [antares-sql/antares](https://github.com/antares-sql/antares/issues), indicando lo SHA del commit riportato nella release.
+The build itself lives in the reusable [`build.yml`](.github/workflows/build.yml) workflow.
+
+### Manual builds
+
+[`manual-build.yml`](.github/workflows/manual-build.yml) (*Actions → Manual build → Run workflow*) builds any branch, tag or commit of Antares and attaches the installers to the workflow run as **artifacts**, without creating a release or touching `last-sha`. Manual builds are versioned `X.Y.Z-nightly.0.manual.<run>`, so once installed they auto-update to the next nightly release.
+
+## Reporting bugs
+
+This repo contains no Antares code: report bugs on [antares-sql/antares](https://github.com/antares-sql/antares/issues), including the commit SHA shown in the release notes.
