@@ -16,7 +16,7 @@ on:
         type: string
         required: true
       platforms:
-        description: 'all, windows or linux'
+        description: 'all, windows, linux or mac'
         type: string
         default: all
       retention-days:
@@ -49,10 +49,13 @@ jobs:
         run: |
           windows='{"os":"windows-latest","target":"--win nsis --x64"}'
           linux='{"os":"ubuntu-latest","target":"--linux AppImage --x64"}'
+          # macos-latest is an Apple Silicon runner: it builds both x64 and arm64
+          mac='{"os":"macos-latest","target":"--mac dmg zip --x64 --arm64"}'
           case "$PLATFORMS" in
-            all) include="$windows,$linux" ;;
+            all) include="$windows,$linux,$mac" ;;
             windows) include="$windows" ;;
             linux) include="$linux" ;;
+            mac) include="$mac" ;;
             *) echo "::error::Unknown platforms value: $PLATFORMS"; exit 1 ;;
           esac
           echo "matrix={\"include\":[$include]}" >> "$GITHUB_OUTPUT"
@@ -77,13 +80,14 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Building ${UPSTREAM_REPO}@${sha}"
 
-      - name: Ensure ImageMagick
+      - name: Ensure ImageMagick and Pillow
         run: |
-          if ! command -v convert >/dev/null; then
+          if ! command -v convert >/dev/null || ! python3 -c 'import PIL' 2>/dev/null; then
             sudo apt-get update
-            sudo apt-get install -y imagemagick
+            sudo apt-get install -y imagemagick python3-pil
           fi
           convert -version
+          python3 -c 'import PIL; print("Pillow", PIL.__version__)'
 
       - name: Invert icon colors
         working-directory: antares
@@ -96,6 +100,7 @@ jobs:
           done
           convert assets/icon.ico -channel RGB -negate assets/icon.ico
           echo "inverted assets/icon.ico"
+          python3 ../nightly/scripts/invert-icns.py assets/icon.icns
           node ../nightly/scripts/invert-svg-colors.js src/renderer/images/logo*.svg
 
       - name: Compute version
@@ -171,7 +176,9 @@ jobs:
             -c.publish.provider=github \
             -c.publish.owner=antares-sql \
             -c.publish.repo=antares-nightly \
-            -c.publish.releaseType=release
+            -c.publish.releaseType=release \
+            -c.mac.identity=- \
+            -c.mac.hardenedRuntime=false
 
       - name: Check build output
         run: |
@@ -179,9 +186,17 @@ jobs:
           exe=$(find build -maxdepth 1 -name '*.exe' | wc -l)
           appimage=$(find build -maxdepth 1 -name '*.AppImage' | wc -l)
           deb=$(find build -maxdepth 1 -name '*.deb' | wc -l)
+          dmg=$(find build -maxdepth 1 -name '*.dmg' | wc -l)
           if [ "$RUNNER_OS" = "Windows" ]; then
             [ "$exe" -eq 1 ] || { echo "::error::Expected 1 .exe, found $exe"; exit 1; }
             [ -f build/latest.yml ] || { echo "::error::latest.yml is missing"; exit 1; }
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            [ "$dmg" -eq 2 ] || { echo "::error::Expected 2 .dmg (x64, arm64), found $dmg"; exit 1; }
+            [ -f build/latest-mac.yml ] || { echo "::error::latest-mac.yml is missing"; exit 1; }
+            for app in build/mac*/*.app; do
+              echo "$app: $(lipo -archs "$app/Contents/MacOS/"*)"
+              codesign --verify --deep --strict "$app" || { echo "::error::Invalid signature: $app"; exit 1; }
+            done
           else
             [ "$appimage" -eq 1 ] || { echo "::error::Expected 1 .AppImage, found $appimage"; exit 1; }
             [ -f build/latest-linux.yml ] || { echo "::error::latest-linux.yml is missing"; exit 1; }
@@ -197,6 +212,8 @@ jobs:
           path: |
             build/*.exe
             build/*.AppImage
+            build/*.dmg
+            build/*.zip
             build/*.yml
             build/*.blockmap
             !build/builder-debug.yml

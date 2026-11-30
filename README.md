@@ -7,7 +7,8 @@ Automated **nightly** builds of [Antares SQL](https://github.com/antares-sql/ant
 
 ## What's here
 
-- Windows installer (NSIS `.exe`) and Linux x64 AppImage, in the [Releases](../../releases).
+- Windows installer (NSIS `.exe`), Linux x64 AppImage and macOS `.dmg` for Intel (`x64`) and Apple Silicon (`arm64`), in the [Releases](../../releases).
+- macOS builds are not notarized: after the first launch attempt, open them from *System Settings → Privacy & Security → Open Anyway*. They do not auto-update: download each new nightly by hand.
 - The latest 10 nightlies; older ones are deleted automatically.
 
 **Antares Nightly** is a separate app from stable and beta: it has its own name, an inverted icon and its own settings. It installs side by side with the stable version and auto-updates only to newer nightlies.
@@ -18,7 +19,7 @@ The [`nightly.yml`](.github/workflows/nightly.yml) workflow runs every night at 
 
 1. compares the `develop` HEAD with the SHA stored in [`last-sha`](last-sha);
 2. if it changed, checks out that commit, inverts the icon colors and sets the version to `X.Y.Z-nightly.<run>`;
-3. builds Windows and Linux with a dedicated `appId` and name;
+3. builds Windows, Linux and macOS with a dedicated `appId` and name;
 4. publishes the release in this repo and updates `last-sha`.
 
 The build itself lives in the reusable [`build.yml`](.github/workflows/build.yml) workflow.

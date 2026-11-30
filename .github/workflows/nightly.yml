@@ -128,7 +128,7 @@ jobs:
           prerelease: false
           draft: false
           makeLatest: true
-          artifacts: 'dist/*.exe,dist/*.AppImage,dist/*.yml,dist/*.blockmap'
+          artifacts: 'dist/*.exe,dist/*.AppImage,dist/*.dmg,dist/*.zip,dist/*.yml,dist/*.blockmap'
           artifactErrorsFailBuild: true
 
       - name: Update last-sha

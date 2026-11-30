@@ -17,6 +17,7 @@ on:
           - all
           - windows
           - linux
+          - mac
         default: all
       retention-days:
         description: 'Days to keep the artifacts'
