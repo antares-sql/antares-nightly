@@ -20,7 +20,7 @@ The [`nightly.yml`](.github/workflows/nightly.yml) workflow runs every night at 
 1. compares the `develop` HEAD with the SHA stored in [`last-sha`](last-sha);
 2. if it changed, checks out that commit, inverts the icon colors and sets the version to `X.Y.Z-nightly.<run>`;
 3. builds Windows, Linux and macOS with a dedicated `appId` and name;
-4. publishes the release in this repo and updates `last-sha`.
+4. publishes the release in this repo and updates `last-sha`. If a platform fails to build, the release comes out without it and says so in the notes: *Re-run failed jobs* on the same run, within a day, adds it.
 
 The build itself lives in the reusable [`build.yml`](.github/workflows/build.yml) workflow.
 

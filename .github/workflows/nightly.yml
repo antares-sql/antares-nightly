@@ -70,10 +70,16 @@ jobs:
 
   release:
     needs: [check, build]
+    # Also with some platforms missing (failed build, no runner available): publish the ones that were built.
+    # "Re-run failed jobs" on the same run then adds the missing ones to the release.
+    if: ${{ !cancelled() && needs.check.outputs.changed == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout nightly repo
         uses: actions/checkout@v4
+        with:
+          # Not the commit that started the run: when run again, last-sha has already been updated
+          ref: main
 
       - name: Download builds
         uses: actions/download-artifact@v4
@@ -81,6 +87,28 @@ jobs:
           pattern: Antares-Nightly-*
           path: dist
           merge-multiple: true
+
+      - name: Check built platforms
+        id: builds
+        run: |
+          shopt -s nullglob
+          files=(dist/latest*.yml)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::No platform was built"
+            exit 1
+          fi
+          version=$(sed -n 's/^version: *//p' "${files[0]}")
+          [ -n "$version" ] || { echo "::error::No version in ${files[0]}"; exit 1; }
+
+          missing=""
+          [ -f dist/latest.yml ] || missing="Windows"
+          [ -f dist/latest-linux.yml ] || missing="${missing:+$missing, }Linux"
+          [ -f dist/latest-mac.yml ] || missing="${missing:+$missing, }macOS"
+          [ -z "$missing" ] || echo "::warning::Released without: $missing"
+          {
+            echo "version=$version"
+            echo "missing=$missing"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Add nightly channel files
         run: |
@@ -98,11 +126,16 @@ jobs:
           SHA: ${{ needs.check.outputs.sha }}
           SHORT_SHA: ${{ needs.check.outputs.short_sha }}
           LAST_SHA: ${{ needs.check.outputs.last_sha }}
+          MISSING: ${{ steps.builds.outputs.missing }}
         run: |
           {
             echo "> [!WARNING]"
             echo "> Automated **nightly** build from the \`${UPSTREAM_BRANCH}\` branch: it may be unstable. Use it at your own risk, not for production work."
             echo
+            if [ -n "$MISSING" ]; then
+              echo "**Not available in this nightly:** ${MISSING} (the build did not complete)."
+              echo
+            fi
             echo "Commit: [\`${SHORT_SHA}\`](https://github.com/${UPSTREAM_REPO}/commit/${SHA})"
             if [ -n "$LAST_SHA" ] && [ "$LAST_SHA" != "$SHA" ]; then
               echo
@@ -121,20 +154,22 @@ jobs:
       - name: Publish release
         uses: ncipollo/release-action@v1
         with:
-          tag: v${{ needs.build.outputs.version }}
-          name: Nightly ${{ needs.build.outputs.version }} (${{ steps.notes.outputs.date }})
+          tag: v${{ steps.builds.outputs.version }}
+          name: Nightly ${{ steps.builds.outputs.version }} (${{ steps.notes.outputs.date }})
           commit: main
           bodyFile: notes.md
           prerelease: false
           draft: false
           makeLatest: true
-          artifacts: 'dist/*.exe,dist/*.AppImage,dist/*.dmg,dist/*.zip,dist/*.yml,dist/*.blockmap'
+          allowUpdates: true
+          # One pattern: with artifactErrorsFailBuild, one without files (missing platform) is an error
+          artifacts: 'dist/*'
           artifactErrorsFailBuild: true
 
       - name: Update last-sha
         env:
           SHA: ${{ needs.check.outputs.sha }}
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ steps.builds.outputs.version }}
         run: |
           echo "$SHA" > last-sha
           git config user.name "github-actions[bot]"
@@ -149,6 +184,8 @@ jobs:
 
   cleanup:
     needs: release
+    # Without a condition it would be skipped when a build failed, even if the release was published
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Delete old nightly releases
